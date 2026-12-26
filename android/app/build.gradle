@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.jazh.interpreter'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.jazh.interpreter"
+        // 降到 24（Android 7.0），覆盖第三方模拟器和较老的手机
+        minSdk 24
+        targetSdk 35
+        versionCode 3
+        versionName "1.2"
+        ndk {
+            // 四种架构全带上，任何模拟器/真机都能装
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+        }
+    }
+
+    buildTypes {
+        debug {
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        viewBinding true
+    }
+
+    androidResources {
+        // 大模型文件不压缩，避免运行时解压等待
+        noCompress 'onnx', 'spm', 'json', 'zip'
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+    implementation 'com.alphacephei:vosk-android:0.3.47'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+}

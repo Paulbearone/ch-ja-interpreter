@@ -1,0 +1,38 @@
+# 模型与运行时：体积太大，不随仓库分发
+models/
+runtime/
+voicevox/
+*.onnx
+*.spm
+*.bin
+*.gguf
+
+# Android 构建产物
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.iml
+.vscode/
+
+# 本地截图与临时文件
+*.log
+tmp/

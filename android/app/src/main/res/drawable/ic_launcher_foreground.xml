@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 两个对话气泡：一个蓝，一个浅，象征中日互译 -->
+    <path
+        android:fillColor="#FF3B82F6"
+        android:pathData="M26,34h30a8,8 0 0 1 8,8v14a8,8 0 0 1 -8,8H40l-9,8v-8h-5a8,8 0 0 1 -8,-8V42a8,8 0 0 1 8,-8z" />
+    <path
+        android:fillColor="#FFE9EDF5"
+        android:pathData="M62,52h20a7,7 0 0 1 7,7v11a7,7 0 0 1 -7,7h-3v7l-8,-7H62a7,7 0 0 1 -7,-7V59a7,7 0 0 1 7,-7z" />
+</vector>

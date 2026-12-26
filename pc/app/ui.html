@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>中日同传</title>
+<style>
+  :root{
+    --bg:#0d0f14; --panel:#151922; --panel2:#1b202b; --line:#262c39;
+    --txt:#e9edf6; --dim:#8b94a8; --dim2:#5d667a;
+    --zh:#4da3ff; --ja:#ff9f45; --ok:#3ddc97; --warn:#ffcc4d; --err:#ff6b6b;
+    --fs:20px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--txt);
+    font-family:"Microsoft YaHei","PingFang SC","Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  header{
+    display:flex; align-items:center; gap:12px; padding:10px 16px;
+    background:var(--panel); border-bottom:1px solid var(--line); flex:0 0 auto;
+  }
+  .brand{font-size:15px; font-weight:600; letter-spacing:.5px; white-space:nowrap}
+  .brand small{color:var(--dim2); font-weight:400; margin-left:6px; font-size:11px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim2);flex:0 0 auto;transition:.3s}
+  .dot.ready{background:var(--ok);box-shadow:0 0 8px rgba(61,220,151,.6)}
+  .dot.running{background:var(--ok);animation:pulse 1.4s infinite}
+  .dot.loading{background:var(--warn);animation:pulse 1.2s infinite}
+  .dot.error{background:var(--err)}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+  .stat{font-size:12px;color:var(--dim);white-space:nowrap}
+  .spacer{flex:1}
+  .iconbtn{
+    background:var(--panel2); border:1px solid var(--line); color:var(--dim);
+    border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer;
+  }
+  .iconbtn:hover{color:var(--txt);border-color:#39414f}
+
+  .levels{display:flex;gap:8px;align-items:center}
+  .lv{width:46px;height:5px;background:#20262f;border-radius:3px;overflow:hidden}
+  .lv i{display:block;height:100%;width:0;background:var(--ok);transition:width .1s linear}
+
+  main{flex:1;overflow-y:auto;padding:18px 16px 8px;scroll-behavior:smooth}
+  .hint{
+    text-align:center; color:var(--dim2); font-size:13px; line-height:2;
+    padding:40px 20px; max-width:520px; margin:0 auto;
+  }
+  .hint b{color:var(--dim); font-weight:500}
+  .item{
+    max-width:900px; margin:0 auto 16px; padding:14px 18px;
+    background:var(--panel); border-radius:12px;
+    border-left:3px solid var(--zh); animation:in .25s ease;
+  }
+  .item.ja2zh{border-left-color:var(--ja)}
+  @keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .meta{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11px;color:var(--dim2)}
+  .tag{padding:1px 6px;border-radius:4px;background:rgba(77,163,255,.14);color:var(--zh);font-size:10px}
+  .ja2zh .tag{background:rgba(255,159,69,.14);color:var(--ja)}
+  .ms{margin-left:auto;font-variant-numeric:tabular-nums}
+  .src{font-size:calc(var(--fs) * .72); color:var(--dim); line-height:1.6; margin-bottom:6px}
+  .tgt{font-size:var(--fs); line-height:1.65; word-break:break-word}
+  .item.speaking{border-left-color:var(--ok)}
+  .ttsbadge{font-size:10px;color:var(--ok);opacity:.8}
+
+  footer{
+    flex:0 0 auto; background:var(--panel); border-top:1px solid var(--line);
+    padding:12px 16px calc(12px + env(safe-area-inset-bottom));
+  }
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:900px;margin:0 auto}
+  .btn{
+    border:none;border-radius:10px;padding:11px 22px;font-size:14px;font-weight:600;
+    cursor:pointer;transition:.2s;font-family:inherit;
+  }
+  .btn.primary{background:linear-gradient(135deg,#2f7fe0,#4da3ff);color:#fff}
+  .btn.primary:hover{filter:brightness(1.1)}
+  .btn.stop{background:#3a2230;color:#ff8fa3;border:1px solid #5c3040}
+  .btn:disabled{opacity:.4;cursor:not-allowed}
+  .seg{display:flex;background:var(--panel2);border-radius:9px;padding:3px;border:1px solid var(--line)}
+  .seg button{
+    background:none;border:none;color:var(--dim);padding:7px 13px;border-radius:7px;
+    font-size:12px;cursor:pointer;font-family:inherit;white-space:nowrap;
+  }
+  .seg button.on{background:#2a3140;color:var(--txt)}
+  .chk{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);cursor:pointer;white-space:nowrap}
+  .chk input{accent-color:var(--zh);width:15px;height:15px}
+
+  .drawer{
+    position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; z-index:50;
+    align-items:flex-end; justify-content:center;
+  }
+  .drawer.open{display:flex}
+  .sheet{
+    background:var(--panel); width:100%; max-width:520px; border-radius:16px 16px 0 0;
+    padding:20px 20px calc(24px + env(safe-area-inset-bottom)); max-height:82vh; overflow-y:auto;
+  }
+  .sheet h3{margin:0 0 16px;font-size:15px;font-weight:600}
+  .field{margin-bottom:18px}
+  .field label{display:block;font-size:12px;color:var(--dim);margin-bottom:7px}
+  .field .val{float:right;color:var(--txt);font-variant-numeric:tabular-nums}
+  select,input[type=range]{width:100%}
+  select{
+    background:var(--panel2);border:1px solid var(--line);color:var(--txt);
+    border-radius:8px;padding:10px;font-size:13px;font-family:inherit;
+  }
+  input[type=range]{accent-color:var(--zh);height:26px}
+  .sheet .row2{display:flex;gap:10px;margin-top:8px}
+  .sheet .row2 .btn{flex:1;padding:10px}
+  .logbox{
+    font-size:11px;color:var(--dim2);background:#0a0c10;border-radius:8px;
+    padding:10px;max-height:120px;overflow-y:auto;line-height:1.7;
+    font-family:Consolas,monospace;
+  }
+  @media (max-width:560px){
+    :root{--fs:19px}
+    .brand small{display:none}
+    .stat{font-size:11px}
+    main{padding:14px 12px 4px}
+    .item{padding:12px 14px;border-radius:10px}
+    .btn{padding:10px 16px;font-size:13px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="dot" id="dot"></div>
+  <div class="brand">中日同传<small>离线 · 本地运行</small></div>
+  <div class="spacer"></div>
+  <div class="levels">
+    <span class="stat" id="lvLabel">电平</span>
+    <div class="lv"><i id="lvMic"></i></div>
+    <div class="lv"><i id="lvLoop"></i></div>
+  </div>
+  <div class="stat" id="latStat"></div>
+  <button class="iconbtn" id="btnSet">设置</button>
+</header>
+
+<main id="feed">
+  <div class="hint" id="hint">
+    <b>说话停顿一下，译文就会出来</b><br>
+    面对面：把电脑放桌上，双方都对着麦克风说各自的语言<br>
+    线上会议：切到「线上会议」，自动抓取对方的声音
+  </div>
+</main>
+
+<footer>
+  <div class="row">
+    <div class="seg" id="modeSeg">
+      <button data-mode="face" class="on">面对面</button>
+      <button data-mode="online">线上会议</button>
+      <button data-mode="loop">只听系统</button>
+    </div>
+    <button class="btn primary" id="btnStart">开始同传</button>
+    <label class="chk"><input type="checkbox" id="chkSpeak" checked> 播报译文</label>
+    <div class="spacer"></div>
+    <button class="iconbtn" id="btnClear">清空字幕</button>
+  </div>
+</footer>
+
+<div class="drawer" id="drawer">
+  <div class="sheet">
+    <h3>设置</h3>
+
+    <div class="field">
+      <label>麦克风</label>
+      <select id="selMic"></select>
+    </div>
+
+    <div class="field">
+      <label>日语播报音色 <span class="val" id="vSpeak"></span></label>
+      <select id="selVoice"></select>
+    </div>
+
+    <div class="field">
+      <label>断句灵敏度 <span class="val" id="vThr"></span></label>
+      <input type="range" id="rngThr" min="1" max="10" step="1" value="5">
+    </div>
+
+    <div class="field">
+      <label>停顿多久算一句 <span class="val" id="vSil"></span></label>
+      <input type="range" id="rngSil" min="300" max="1400" step="50" value="800">
+    </div>
+
+    <div class="field">
+      <label>字幕字号 <span class="val" id="vFont"></span></label>
+      <input type="range" id="rngFont" min="16" max="30" step="1" value="20">
+    </div>
+
+    <div class="field">
+      <label class="chk"><input type="checkbox" id="chkMute" checked> 播报时暂停收音（防止自己的译文被再次识别）</label>
+    </div>
+
+    <div class="field">
+      <label>运行日志</label>
+      <div class="logbox" id="logbox"></div>
+    </div>
+
+    <div class="row2">
+      <button class="btn primary" id="btnClose">完成</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let ws = null, running = false, mode = 'face', voices = [], cfg = {};
+let autoScroll = true;
+
+/* ---------------- WebSocket ---------------- */
+function connect(){
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => { log('已连接本地服务'); };
+  ws.onclose = () => { log('连接断开，3 秒后重连'); setTimeout(connect, 3000); };
+  ws.onerror = () => {};
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    switch(m.type){
+      case 'init':
+        applyState(m.state);
+        cfg = m.cfg || {};
+        fillDevices(m.devices || []);
+        fillVoices(m.voices || []);
+        if (m.cfg) syncCfgToUI(m.cfg);
+        break;
+      case 'state': applyState(m.state); if (m.voices) fillVoices(m.voices); break;
+      case 'log': log(m.msg); break;
+      case 'subtitle': addItem(m); break;
+      case 'tts': markTts(m.id, m.ms); break;
+      case 'spoken': markSpoken(m.id); break;
+      case 'level': setLevel(m.src, m.v); break;
+      case 'error': log('错误：' + m.msg); alert(m.msg); break;
+    }
+  };
+}
+function send(obj){ if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+/* ---------------- 状态 ---------------- */
+function applyState(s){
+  const dot = $('#dot');
+  dot.className = 'dot ' + (s === 'running' ? 'running' : s === 'ready' ? 'ready' : s === 'error' ? 'error' : 'loading');
+  const label = {loading:'加载中', ready:'就绪', running:'同传中', error:'异常'}[s] || s;
+  $('#btnStart').textContent = s === 'running' ? '停止' : '开始同传';
+  $('#btnStart').className = 'btn ' + (s === 'running' ? 'stop' : 'primary');
+  $('#btnStart').disabled = (s === 'loading');
+  running = (s === 'running');
+  if (s === 'ready' && !document.querySelector('.item')) {
+    $('#hint').style.display = '';
+  }
+}
+function log(msg){
+  const box = $('#logbox');
+  const t = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  box.insertAdjacentHTML('beforeend', `<div>${t} &nbsp;${escapeHtml(msg)}</div>`);
+  box.scrollTop = box.scrollHeight;
+  while (box.children.length > 120) box.firstChild.remove();
+}
+function escapeHtml(s){ return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+/* ---------------- 字幕 ---------------- */
+function addItem(m){
+  const hint = $('#hint'); if (hint) hint.style.display = 'none';
+  const dir = m.src_lang === 'zh' ? 'zh2ja' : 'ja2zh';
+  const tag = m.src_lang === 'zh' ? '中 → 日' : '日 → 中';
+  const time = new Date(m.ts * 1000).toLocaleTimeString('zh-CN', {hour12:false});
+  const el = document.createElement('div');
+  el.className = 'item ' + dir;
+  el.id = 'item-' + m.id;
+  el.innerHTML = `
+    <div class="meta">
+      <span class="tag">${tag}</span>
+      <span>${time}</span>
+      <span class="ttsbadge" id="tts-${m.id}"></span>
+      <span class="ms">延迟 ${(m.latency_ms/1000).toFixed(1)}s · 识别 ${(m.asr_ms/1000).toFixed(1)}s · 翻译 ${(m.mt_ms/1000).toFixed(1)}s</span>
+    </div>
+    <div class="src">${escapeHtml(m.src)}</div>
+    <div class="tgt">${escapeHtml(m.tgt)}</div>`;
+  $('#feed').appendChild(el);
+  if (m.avg_ms) $('#latStat').textContent = '平均延迟 ' + (m.avg_ms/1000).toFixed(1) + 's';
+  if (autoScroll) $('#feed').scrollTop = $('#feed').scrollHeight;
+}
+function markTts(id, ms){
+  const el = document.getElementById('tts-' + id);
+  if (el) el.textContent = '🔊 合成 ' + (ms/1000).toFixed(1) + 's';
+}
+function markSpoken(id){
+  const el = document.getElementById('item-' + id);
+  if (el) el.classList.add('spoken');
+}
+function setLevel(src, v){
+  const el = src === 'mic' ? $('#lvMic') : $('#lvLoop');
+  el.style.width = Math.min(100, v * 100) + '%';
+  el.style.background = v > .75 ? 'var(--warn)' : 'var(--ok)';
+}
+
+$('#feed').addEventListener('scroll', () => {
+  const f = $('#feed');
+  autoScroll = f.scrollHeight - f.scrollTop - f.clientHeight < 80;
+});
+
+/* ---------------- 控制 ---------------- */
+$('#btnStart').onclick = () => {
+  if (running) { send({cmd:'stop'}); return; }
+  const c = collectCfg();
+  send({cmd:'start', cfg:c});
+  autoScroll = true;
+};
+$('#modeSeg').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  mode = b.dataset.mode;
+  [...$('#modeSeg').children].forEach(x => x.classList.toggle('on', x === b));
+  const hint = $('#hint');
+  if (hint && !document.querySelector('.item')) {
+    if (mode === 'online') {
+      hint.innerHTML = '<b>线上会议模式</b><br>同时抓取麦克风（你说中文）和电脑播放的对方声音（日语）<br>请戴耳机，否则对方声音会被麦克风重复采集';
+    } else if (mode === 'loop') {
+      hint.innerHTML = '<b>只听系统声音</b><br>不收音，只翻译电脑里播放的日语（会议、视频、录音）<br>念到译文时会自动暂停抓取，避免回音';
+    } else {
+      hint.innerHTML = '<b>说话停顿一下，译文就会出来</b><br>面对面：把电脑放桌上，双方都对着麦克风说各自的语言<br>线上会议：切到「线上会议」，自动抓取对方的声音';
+    }
+  }
+  if (running) { send({cmd:'stop'}); setTimeout(() => send({cmd:'start', cfg:collectCfg()}), 300); }
+};
+$('#btnClear').onclick = () => {
+  document.querySelectorAll('.item').forEach(el => el.remove());
+  $('#latStat').textContent = '';
+  $('#hint').style.display = '';
+};
+$('#btnSet').onclick = () => $('#drawer').classList.add('open');
+$('#btnClose').onclick = () => { $('#drawer').classList.remove('open'); send({cmd:'config', cfg:collectCfg()}); };
+$('#drawer').onclick = e => { if (e.target.id === 'drawer') { $('#drawer').classList.remove('open'); send({cmd:'config', cfg:collectCfg()}); } };
+
+function collectCfg(){
+  const thrMap = {1:0.024,2:0.020,3:0.016,4:0.013,5:0.010,6:0.008,7:0.006,8:0.0045,9:0.0032,10:0.0022};
+  return {
+    mode: mode,
+    mic_device: $('#selMic').value === '' ? null : parseInt($('#selMic').value),
+    speak: $('#chkSpeak').checked,
+    tts_speaker: parseInt($('#selVoice').value || 11),
+    threshold: thrMap[parseInt($('#rngThr').value)] || 0.010,
+    silence_ms: parseInt($('#rngSil').value),
+    mute_while_playing: $('#chkMute').checked,
+  };
+}
+function syncCfgToUI(c){
+  if (c.speak !== undefined) $('#chkSpeak').checked = c.speak;
+  if (c.tts_speaker) $('#selVoice').value = c.tts_speaker;
+  if (c.silence_ms) { $('#rngSil').value = c.silence_ms; $('#vSil').textContent = (c.silence_ms/1000).toFixed(1) + 's'; }
+  if (c.mute_while_playing !== undefined) $('#chkMute').checked = c.mute_while_playing;
+}
+
+/* ---------------- 选项填充 ---------------- */
+function fillDevices(list){
+  const sel = $('#selMic');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">系统默认麦克风</option>' +
+    list.map(d => `<option value="${d.id}">${escapeHtml(d.name)}</option>`).join('');
+  sel.value = cur;
+}
+function fillVoices(list){
+  if (!list || !list.length) return;
+  voices = list;
+  const sel = $('#selVoice');
+  const cur = sel.value || 11;
+  const preferred = list.filter(v => /玄野|青山|白上|剣崎|麒ヶ島|No\.7/.test(v.name));
+  const show = preferred.length ? preferred : list.slice(0, 40);
+  sel.innerHTML = show.map(v => `<option value="${v.id}">${escapeHtml(v.name)}</option>`).join('');
+  sel.value = show.some(v => v.id == cur) ? cur : show[0].id;
+  $('#vSpeak').textContent = '男声商务';
+}
+
+/* ---------------- 设置项联动 ---------------- */
+$('#rngThr').oninput = e => {
+  const v = parseInt(e.target.value);
+  $('#vThr').textContent = v <= 3 ? '迟钝' : v <= 6 ? '适中' : v <= 8 ? '灵敏' : '很灵敏';
+};
+$('#rngSil').oninput = e => $('#vSil').textContent = (parseInt(e.target.value)/1000).toFixed(1) + 's';
+$('#rngFont').oninput = e => {
+  document.documentElement.style.setProperty('--fs', e.target.value + 'px');
+  $('#vFont').textContent = e.target.value + 'px';
+  localStorage.setItem('fontsize', e.target.value);
+};
+$('#rngThr').oninput({target:$('#rngThr')});
+$('#rngSil').oninput({target:$('#rngSil')});
+
+const savedFont = localStorage.getItem('fontsize');
+if (savedFont) { $('#rngFont').value = savedFont; $('#rngFont').oninput({target:$('#rngFont')}); }
+$('#vFont').textContent = $('#rngFont').value + 'px';
+
+connect();
+</script>
+</body>
+</html>

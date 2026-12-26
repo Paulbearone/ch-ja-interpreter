@@ -1,0 +1,182 @@
+# 中日同传 · 完全离线的中日双向同声传译
+
+中文 ⇄ 日语的实时同声传译，**运行期完全离线**：语音不进云、不联网、不下发到任何服务器。
+装好之后飞行模式也能用。
+
+包含两个独立实现，都在本机跑：
+
+| | PC 版 | Android 版 |
+|---|---|---|
+| 运行位置 | Windows + 本机 GPU | 手机本地 |
+| 语音识别 | faster-whisper（medium，int8+f16） | Vosk small（中日各约 45 MB） |
+| 翻译 | Ollama 上的 Qwen3-4B-Instruct | opus-mt（Marian，ONNX int8，77M 参数） |
+| 日语播报 | VOICEVOX 引擎 | 系统 TTS |
+| 中文播报 | Windows SAPI | 系统 TTS |
+| 字幕延迟 | 实测 1.1–1.4 秒 | 实测 2.4–2.8 秒 |
+| 线上会议 | 支持（可录系统音频） | 不支持（Android 限制） |
+
+**取舍**：正式场合用 PC 版，识别和译文质量明显更好；随身、面对面用 Android 版。
+
+---
+
+## 目录结构
+
+```
+pc/                    Windows 端（Python）
+  app/
+    main.py            服务入口（HTTP + 界面）
+    engines.py         三个引擎封装：faster-whisper / Ollama / VOICEVOX + SAPI
+    audiohub.py        麦克风采集与 VAD 切句
+    ui.html            界面（localhost:8765）
+    launch.py          启动器
+    export_onnx.py     把 Marian 模型导出成 ONNX（Android 端要用）
+    prepare_mt.py      模型量化与词表准备
+    check_android_*.py 安卓分词/资源一致性校验
+    selftest.py        内置自测
+    e2e_test.py        端到端测试
+    gen_test_wav.py    生成测试音频
+    bench_asr.py       识别性能基准
+    _boot.py           启动引导
+  启动.bat             双击即可运行
+  使用说明.md
+
+android/               Android 端（Kotlin）
+  app/src/main/java/com/jazh/interpreter/
+    MainActivity.kt    界面、线程调度、自测入口
+    VoskAsr.kt         Vosk 语音识别
+    MtEngine.kt        Marian ONNX 推理（编码器 + 贪心解码）
+    SpTokenizer.kt     SentencePiece unigram 分词的纯 Kotlin 实现
+    VadSegmenter.kt    基于能量的静音切句
+    AudioCapture.kt    16 kHz 麦克风采集
+    TtsPlayer.kt       系统 TTS 封装
+  app/src/main/res/    布局与主题
+  app/build.gradle     构建配置
+
+docs/
+  使用说明-安卓版.md    安装、模式、故障排查
+  代码审查报告.md       逐条问题 + 修复代码 + 修复状态
+  代码地图.md           文件职责、数据流、已知技术债
+
+screenshots/           实机运行截图
+```
+
+---
+
+## 快速开始
+
+### PC 版
+
+依赖（全部本地）：
+
+- Python 3.10+，`numpy`、`faster-whisper`、`opencc`（可选）
+- [Ollama](https://ollama.com) 在本机 `11434` 端口跑 `qwen3:4b-instruct`
+- [VOICEVOX](https://voicevox.hiroshiba.jp) 引擎在本机 `50021` 端口
+- Whisper medium 模型放在 `models/` 下
+
+双击 `pc/启动.bat`，浏览器打开 `http://localhost:8765`。
+
+> `启动.bat` 用的是 `%~dp0` 相对路径，但脚本里引用了 `runtime\python\python.exe`
+> （随包分发的一份嵌入式 Python）。若你没有这份 runtime，把那一行改成你自己的
+> `python.exe` 路径即可。
+
+### Android 版
+
+Android Studio 打开 `android/` 目录，或用命令行：
+
+```bash
+cd android
+gradle assembleDebug
+```
+
+产物在 `android/app/build/outputs/apk/debug/app-debug.apk`。
+
+`gradle.properties` 里有 `android.overridePathCheck=true`，是因为原工程放在含中文的路径下；
+你的路径是纯 ASCII 的话可以删掉这一行。
+
+安装到设备：
+
+```bash
+adb install -r app-debug.apk
+```
+
+首次启动会解包语音模型，**等 30–60 秒**进入"就绪"，之后秒开。
+
+---
+
+## 模型不随仓库分发
+
+仓库里**不含任何模型、运行时和语音引擎二进制**（合计 8 GB 以上，GitHub 也放不下）。
+克隆后需要自行准备：
+
+| 用途 | 获取方式 | 放置位置 |
+|---|---|---|
+| 中文识别（Android） | [Vosk models](https://alphacephei.com/vosk/models) 下载 `vosk-model-small-cn-0.22` | 打进 assets 或首次启动解包 |
+| 日语识别（Android） | 同上，下载 `vosk-model-small-ja-0.22` | 同上 |
+| 中日翻译（Android） | 用 `pc/app/prepare_mt.py` + `export_onnx.py` 从 Marian 权重导出并 int8 量化 | assets |
+| 识别（PC） | faster-whisper 的 medium 权重 | `models/` |
+| 翻译（PC） | `ollama pull qwen3:4b-instruct` | Ollama 自带目录 |
+| 日语播报（PC） | VOICEVOX 引擎 + 任意角色音库 | VOICEVOX 安装目录 |
+
+翻译模型用的是社区微调的 Marian 中日/日中双向版本，先转 ONNX 再 int8 量化，
+导出脚本在 `pc/app/`，两条链路（中→日、日→中）都要各导一份。
+
+---
+
+## 实测数据
+
+Android 15 模拟器（x86_64，4 核）：
+
+| 环节 | 耗时 |
+|---|---|
+| 中文识别（4.08 秒音频） | 2048 ms |
+| 中译日 | 567 ms |
+| 日语识别（2.63 秒音频） | 2432 ms |
+| 日译中 | 390 ms |
+| **端到端** | **约 2.4–2.8 秒** |
+
+译文实例（自测真实输出）：
+
+```
+下个月的检测安排需要提前确认
+  → 来月の検査の確定は事前確認が必要
+
+来月の試験日程を確認させてください
+  → 请确认下个月的试验日程。
+```
+
+PC 版（本机 GPU）字幕延迟 1.1–1.4 秒。
+
+---
+
+## 已知限制
+
+1. **面对面场景**：手机放两人中间，安静环境约 1.5 米内。
+2. **播报时麦克风关闭**：防止喇叭声音被录回去再翻译，这几秒说的话会被吞掉（有 12 秒兜底复位，引擎异常不会永久静音）。
+3. **Android 无法录系统音频**：线上会议请用 PC 版。
+4. **Android 端译文质量有限**：opus-mt 是 77M 的小模型，长句和行业术语容易失准，代码里只做了少量术语后处理（如「試験」→ 试验）。
+5. **模拟器听不到你说话**：模拟器不提供声学回路，验证识别请用真机，或用内置自测（长按标题）。
+
+---
+
+## 代码审查
+
+`docs/代码审查报告.md` 记录了一轮完整的人工审查，列出了 2 个会导致真实故障的缺陷
+（模型加载半途失败导致的内存泄漏、张量二次释放）和若干逻辑隐患，
+每条都带定位、成因和可直接替换的修复代码，并标注了 v1.3 的修复状态。
+
+`docs/代码地图.md` 是阅读入口：每个文件的职责、数据流、以及已知的技术债。
+
+---
+
+## 第三方组件许可
+
+本仓库只包含自己写的代码。运行时依赖各自的许可：
+
+- Vosk / vosk-android — Apache-2.0
+- ONNX Runtime — MIT
+- faster-whisper — MIT
+- opus-mt 模型权重 — CC-BY-4.0（使用时请保留出处）
+- VOICEVOX — 遵循其自身使用条款（商用前请确认）
+- Qwen3 — 遵循其模型许可
+
+模型权重不随本仓库分发，请自行获取并遵守各自许可。
