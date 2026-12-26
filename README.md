@@ -1,5 +1,10 @@
 # 中日同传 · 完全离线的中日双向同声传译
 
+> **Android 直接安装**：[下载 v1.3 安装包](https://github.com/Paulbearone/ch-ja-interpreter/releases/download/v1.3/ch-ja-interpreter-android-v1.3.apk)
+> — 421.8 MB，Android 7.0+，四种 CPU 架构全带，只需麦克风权限。
+>
+> **源码**：PC 端在 `pc/`，Android 端在 `android/`。模型权重不随仓库分发，见下文「模型不随仓库分发」。
+
 中文 ⇄ 日语的实时同声传译，**运行期完全离线**：语音不进云、不联网、不下发到任何服务器。
 装好之后飞行模式也能用。
 
