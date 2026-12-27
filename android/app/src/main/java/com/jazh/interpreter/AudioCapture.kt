@@ -63,6 +63,7 @@ class AudioCapture(
 
         thread = Thread {
             val buf = ShortArray(blockSize)
+            var failRun = 0
             while (running) {
                 val n = try {
                     r.read(buf, 0, buf.size)
@@ -70,6 +71,7 @@ class AudioCapture(
                     -1
                 }
                 if (n > 0) {
+                    failRun = 0
                     var sum = 0.0
                     for (i in 0 until n) {
                         val v = buf[i] / 32768f
@@ -83,6 +85,20 @@ class AudioCapture(
                         onChunk(f)
                     } catch (_: Exception) {
                     }
+                } else if (n < 0) {
+                    // read 返回负值（ERROR_INVALID_OPERATION / ERROR_DEAD_OBJECT 等）时
+                    // 原来会立刻进下一轮，while 里空转把 CPU 一个核吃满，界面看起来就是卡死。
+                    // 这里退避 20ms 再试；连续失败说明设备真的坏了，主动收工。
+                    failRun++
+                    if (failRun > 50) {
+                        running = false
+                        break
+                    }
+                    try {
+                        Thread.sleep(20)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
                 }
             }
         }.also { it.isDaemon = true; it.start() }
@@ -92,7 +108,9 @@ class AudioCapture(
     fun stop() {
         running = false
         try {
-            thread?.join(600)
+            // 采集是 100ms 一块读的，600ms 偶尔不够线程从一次阻塞 read 里回来，
+            // 超时后如果直接 release，线程可能还在写已释放的 AudioRecord
+            thread?.join(1200)
         } catch (_: Exception) {
         }
         thread = null

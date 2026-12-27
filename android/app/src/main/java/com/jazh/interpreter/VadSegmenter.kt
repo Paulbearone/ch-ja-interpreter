@@ -9,9 +9,13 @@ import kotlin.math.sqrt
  */
 class VadSegmenter(
     private val sampleRate: Int = 16000,
-    var silenceMs: Int = 800,
-    var minSpeechMs: Int = 320,
-    var maxSegSeconds: Double = 12.0,
+    // 1400ms：中文口语一句话内部的自然停顿常有 0.8-1.2 秒，原来 800ms 会把整句切成碎片，
+    // 碎片单独识别只剩几个字，拼起来自然不成句。这个值是「整句识别准不准」的第一影响因素。
+    var silenceMs: Int = 1400,
+    // 400ms：太短的段多半是咳嗽、键盘、椅子声，送进识别只会污染结果
+    var minSpeechMs: Int = 400,
+    // 18 秒：原来 12 秒会把一段完整表述从中间硬切，中文 4-5 字/秒，12 秒只够 50 来字
+    var maxSegSeconds: Double = 18.0,
     // 0.008 ≈ -42 dBFS，比电脑版略低一点，照顾手机麦克风增益普遍偏小
     var threshold: Float = 0.008f,
 ) {
@@ -97,19 +101,30 @@ class VadSegmenter(
         return out
     }
 
-    /** 去掉尾巴上多留的静音，减少识别器的负担。 */
+    /**
+     * 去掉尾部残留静音。
+     *
+     * 旧实现从尾部一路往前砍，只要窗口 RMS 低于阈值就继续，最远能砍 2 秒——
+     * 而中文句尾常有轻声、气声、拖长音，RMS 本来就在阈值以下，
+     * 于是「后半句被吃掉」。现在改成：
+     *   1. 只在最后 1.5 秒范围内判定，绝不越界；
+     *   2. 判定阈值放宽 20%，弱语音算作有声；
+     *   3. 找到有声窗后仍保留 150ms 尾音余量，防止削掉字尾收气。
+     */
     private fun trimTail(audio: FloatArray): FloatArray {
-        val keep = sampleRate * 200 / 1000
+        val win = 160
+        val maxScan = (sampleRate * 1.5f).toInt()
+        val lower = (audio.size - maxScan).coerceAtLeast(0)
         var end = audio.size
-        val floor = (audio.size - sampleRate * 2).coerceAtLeast(0)
-        while (end > floor + keep) {
+        while (end - win >= lower) {
             var s = 0.0
-            val from = (end - 160).coerceAtLeast(0)
-            for (i in from until end) s += audio[i].toDouble() * audio[i]
-            val rms = sqrt(s / (end - from).coerceAtLeast(1)).toFloat()
-            if (rms > threshold) break
-            end -= 160
+            for (i in end - win until end) s += audio[i].toDouble() * audio[i]
+            val rms = sqrt(s / win).toFloat()
+            if (rms > threshold * 0.8f) break
+            end -= win
         }
+        val tail = (sampleRate * 150 / 1000)
+        end = (end + tail).coerceAtMost(audio.size)
         if (end >= audio.size) return audio
         val trimmed = FloatArray(end)
         System.arraycopy(audio, 0, trimmed, 0, end)

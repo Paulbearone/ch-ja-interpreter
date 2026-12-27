@@ -14,22 +14,45 @@ import androidx.core.content.ContextCompat
 import com.jazh.interpreter.databinding.ActivityMainBinding
 import java.io.BufferedInputStream
 import java.io.File
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
     private val ui = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+
+    /**
+     * 单个识别+翻译线程。队列必须有界：识别一句约 2 秒，连续说话时如果无界排队，
+     * 字幕会从"延迟 1.5 秒"慢慢漂成"延迟十几秒"，内存也一路涨。
+     * 实时字幕宁可丢掉最旧的那句，也要保证看到的是刚说的话。
+     */
+    private val worker = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(4),
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
 
     private var asrZh: VoskAsr? = null
     private var asrJa: VoskAsr? = null
     private var mtZhJa: MtEngine? = null
     private var mtJaZh: MtEngine? = null
     private lateinit var tts: TtsPlayer
+
+    // 主线程负责赋值，worker 线程（handleSegment 里 mute）和采集线程要读，必须 volatile
+    @Volatile
     private var cap: AudioCapture? = null
+
+    @Volatile
     private var vad: VadSegmenter? = null
+
+    /**
+     * 专有名词术语表（assets/glossary.tsv）。
+     * 小模型词表装不下专名，靠这张表在译后补注；读不到就退化成空表，不影响主流程。
+     */
+    private var terms: TermGuard = TermGuard.empty()
 
     private var ready = false
     private var running = false
@@ -60,8 +83,11 @@ class MainActivity : AppCompatActivity() {
         tts.onTtsError = { lang, code ->
             val which = if (lang == "ja") "日语" else "中文"
             ui.post {
-                b.tvHint.text = "系统${which}语音合成失败（错误码 $code）：手机缺语音数据，" +
+                val msg = "系统${which}语音合成失败（错误码 $code）：手机缺语音数据，" +
                         "请到「设置 → 文字转语音」里下载；字幕不受影响。"
+                // 自测信息在 tvHint 上，不能被这条提示顶掉，只能追加
+                val cur = b.tvHint.text?.toString().orEmpty()
+                b.tvHint.text = if (cur.startsWith("中识别")) "$cur\n$msg" else msg
             }
         }
         bindUi()
@@ -182,6 +208,9 @@ class MainActivity : AppCompatActivity() {
                         return@execute
                     }
                 }
+
+                status("加载术语表…")
+                terms = TermGuard.load(assets)
 
                 ready = true
                 status("就绪")
@@ -402,12 +431,18 @@ class MainActivity : AppCompatActivity() {
 
         val engine = if (srcLang == "zh") mtZhJa else mtJaZh
         val raw = engine?.translate(text) ?: return
-        val out = postProcess(srcLang, text, raw)
+        // 必须在 translate 之后立刻读，下一次翻译会把它覆盖掉
+        val unk = engine.lastUnkCount
+        var out = postProcess(srcLang, text, raw)
+        out = if (srcLang == "ja") terms.fixJaToZh(text, out) else terms.fixZhToJa(text, out)
         val tgtLang = if (srcLang == "zh") "ja" else "zh"
         val cost = System.currentTimeMillis() - t0
 
+        // 缺字提示只上字幕，不进播报：读出来会被 TTS 念成「缺字三」
+        val shown = if (unk > 0) "$out  ⟨缺 $unk 字⟩" else out
+
         ui.post {
-            addSubtitle(srcLang, text, out, cost)
+            addSubtitle(srcLang, text, shown, cost)
             status("同传中 · 本句 ${cost}ms")
         }
 
@@ -466,23 +501,36 @@ class MainActivity : AppCompatActivity() {
                 val t0 = System.currentTimeMillis()
                 val zhText = asrZh?.transcribe(zhAudio)?.let { squeezeCjkSpaces(it.trim()) }
                 val t1 = System.currentTimeMillis()
-                val zhToJa = zhText?.let { mtZhJa?.translate(it) }
+                val zhToJa0 = zhText?.let { mtZhJa?.translate(it) }
+                val unkZh = mtZhJa?.lastUnkCount ?: 0
+                val zhToJa = if (zhText != null && zhToJa0 != null) {
+                    terms.fixZhToJa(zhText, zhToJa0)
+                } else {
+                    zhToJa0
+                }
                 val t2 = System.currentTimeMillis()
 
                 val jaText = asrJa?.transcribe(jaAudio)?.let { squeezeCjkSpaces(it.trim()) }
                 val t3 = System.currentTimeMillis()
                 val jaToZh0 = jaText?.let { mtJaZh?.translate(it) }
+                val unkJa = mtJaZh?.lastUnkCount ?: 0
                 val jaToZh = if (jaText != null && jaToZh0 != null) {
-                    postProcess("ja", jaText, jaToZh0)
+                    terms.fixJaToZh(jaText, postProcess("ja", jaText, jaToZh0))
                 } else {
                     jaToZh0
                 }
                 val t4 = System.currentTimeMillis()
 
+                // 术语表自检：先看加载了多少条，再用两句构造样例验证「漏译才补注」的判定
+                println("TermGuard 术语表 ${terms.size} 条")
+                println("TermGuard A: " + terms.fixJaToZh("トヨタ自動車の治験を開始します", "开始临床试验"))
+                println("TermGuard B: " + terms.fixJaToZh("厚生労働省の承認申請", "提交申请"))
+
                 ui.post {
                     addSubtitle("zh", zhText ?: "(中文识别失败)", zhToJa ?: "(翻译失败)", 0)
                     addSubtitle("ja", jaText ?: "(日语识别失败)", jaToZh ?: "(翻译失败)", 0)
-                    val msg = "中识别 ${t1 - t0}ms · 中译日 ${t2 - t1}ms | 日识别 ${t3 - t2}ms · 日译中 ${t4 - t3}ms"
+                    val msg = "中识别 ${t1 - t0}ms · 中译日 ${t2 - t1}ms | 日识别 ${t3 - t2}ms · 日译中 ${t4 - t3}ms" +
+                            "\nunk：中译日 $unkZh ／ 日译中 $unkJa · 术语表 ${terms.size} 条"
                     b.tvHint.text = msg + "\nTTS：中文" +
                             (if (tts.zhOk) "可用" else "缺失") + "／日语" +
                             (if (tts.jaOk) "可用" else "缺失")

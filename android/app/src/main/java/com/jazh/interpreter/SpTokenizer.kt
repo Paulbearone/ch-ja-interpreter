@@ -28,20 +28,33 @@ class SpTokenizer private constructor(
     var unkId = 1
     var decoderStartId = 65000
 
+    /**
+     * 最近一次 decode 里被丢弃的 unk 个数。
+     *
+     * unk 意味着「模型认识这个位置该有内容，但词表里没有对应 token」，落在这里的
+     * 绝大多数就是专有名词、型号、缩写。旧版本静默跳过，字幕上表现为句子通顺但
+     * 少了一块，看不出问题在哪。暴露出来是为了让调用方能在字幕上标记，
+     * 也让使用者一眼知道该往术语表里补哪个词。
+     */
+    var lastUnkCount = 0
+        private set
+
     init {
         for (i in pieces.indices) {
             val p = pieces[i]
             if (!scoreOf.containsKey(p)) scoreOf[p] = scores[i]
-            val len = p.length
-            if (len > maxPieceLen) maxPieceLen = len
+            if (p.length > maxPieceLen) maxPieceLen = p.length
         }
-        if (maxPieceLen > 20) maxPieceLen = 20
         for ((token, id) in vocab) {
             idOf[token] = id
             if (!pieceOf.containsKey(id)) pieceOf[id] = token
-            val len = token.length
-            if (len in 2..20 && len > maxPieceLen) maxPieceLen = len
+            if (token.length > maxPieceLen) maxPieceLen = token.length
         }
+        // 这里原来硬截断到 20：词表里一旦存在更长的 piece，Viterbi 永远不会尝试它，
+        // 该 piece 覆盖的文本会被切碎甚至变成 unk，译文劣化且不报任何错。
+        // 本模型实测最长 16，但那是数据保证不是代码保证，换模型就会踩。
+        // 现在按词表真实长度取，只留一个明显安全的上限防病态数据拖慢 Viterbi。
+        if (maxPieceLen > 64) maxPieceLen = 64
     }
 
     /** 归一化：NFKC + 空格换 ▁ + 句首补 ▁，与 SentencePiece 的 nmt_nfkc 一致。 */
@@ -110,11 +123,22 @@ class SpTokenizer private constructor(
     /** token id 序列 → 文本。 */
     fun decode(ids: IntArray): String {
         val sb = StringBuilder()
+        var unkCount = 0
         for (id in ids) {
-            if (id == padId || id == eosId || id == unkId) continue
+            if (id == padId || id == eosId) continue
+            if (id == unkId) {
+                // 原来这里静默跳过：输出里出现 unk 会凭空少字，
+                // 表现为"句子读得通但意思缺半句"，外层完全看不出来。
+                unkCount++
+                continue
+            }
             val piece = pieceOf[id] ?: continue
             sb.append(piece)
         }
+        if (unkCount > 0) {
+            println("SpTokenizer: 本句输出含 $unkCount 个 unk（译文可能缺字）")
+        }
+        lastUnkCount = unkCount
         return sb.toString()
             .replace('\u2581', ' ')
             .trim()
@@ -146,18 +170,22 @@ class SpTokenizer private constructor(
             tok.eosId = vocab["</s>"] ?: 0
             tok.unkId = vocab["<unk>"] ?: 1
             tok.padId = vocab["<pad>"] ?: 65000
+
+            // 用 null 表示"配置里根本没写"。不能用 0 当哨兵——0 是合法的 token id，
+            // 原写法会把一个合法的 0 覆盖成 padId，解码从错误的 token 起步、输出乱码且无报错。
+            var ds: Int? = null
             if (configJson != null && configJson.exists()) {
                 try {
                     val cfg = JSONObject(configJson.readText())
-                    if (cfg.has("decoder_start_token_id")) {
-                        tok.decoderStartId = cfg.getInt("decoder_start_token_id")
-                    } else if (cfg.has("eos_token_id")) {
-                        tok.decoderStartId = cfg.getInt("eos_token_id")
+                    ds = when {
+                        cfg.has("decoder_start_token_id") -> cfg.getInt("decoder_start_token_id")
+                        cfg.has("eos_token_id") -> cfg.getInt("eos_token_id")
+                        else -> null
                     }
                 } catch (_: Exception) {
                 }
             }
-            if (tok.decoderStartId == 0 && tok.padId != 0) tok.decoderStartId = tok.padId
+            tok.decoderStartId = ds ?: tok.padId
             return tok
         }
     }
