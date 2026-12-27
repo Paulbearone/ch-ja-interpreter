@@ -12,11 +12,13 @@ android {
         // 降到 24（Android 7.0），覆盖第三方模拟器和较老的手机
         minSdk 24
         targetSdk 35
-        versionCode 5
-        versionName "1.4"
+        versionCode 10
+        versionName "1.9"
         ndk {
-            // 四种架构全带上，任何模拟器/真机都能装
-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+            // 只保留两种：arm64-v8a 覆盖所有现代真机，x86_64 覆盖模拟器。
+            // 识别引擎换了 sherpa-onnx，每个 ABI 要多带 25~28MB 原生库，
+            // 再塞 v7a/x86 会让包无谓变大，而 32 位设备已基本淘汰。
+            abiFilters 'arm64-v8a', 'x86_64'
         }
     }
 
@@ -42,8 +44,9 @@ android {
     }
 
     androidResources {
-        // 大模型文件不压缩，避免运行时解压等待
-        noCompress 'onnx', 'spm', 'json', 'zip'
+        // 大模型文件不压缩：sherpa-onnx 直接用 AssetManager 打开 onnx，
+        // 若被打进压缩块就无法 seek，加载会失败。tokens/mvn/yaml 同理保险。
+        noCompress 'onnx', 'spm', 'json', 'zip', 'txt', 'mvn', 'yaml'
     }
 
     packagingOptions {
@@ -59,6 +62,9 @@ dependencies {
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
-    implementation 'com.alphacephei:vosk-android:0.3.47'
+    // 识别引擎已换 sherpa-onnx（原生库放在 src/main/jniLibs，源码在 com/k2fsa/sherpa/onnx），
+    // 不再依赖 com.alphacephei:vosk-android。
+    // 注意：这里的 onnxruntime-android 只供翻译模型（MtEngine）使用；
+    // sherpa 用的是「静态链接 ORT」版本，自带 ORT，不会与之冲突。
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
 }
