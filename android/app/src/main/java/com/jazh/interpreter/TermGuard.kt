@@ -125,6 +125,31 @@ class TermGuard private constructor(
         return appendNote(ja, missing)
     }
 
+    /**
+     * 在中文句子里找术语表登记过的名词（取最长匹配）。
+     *
+     * 供 SlotFill 用：拿到「中文词 → 正确日文写法」才能把「我想买{名词}」这类
+     * 框架句直接拼成日文，绕过翻译模型。最长匹配是为了「充电宝」优先于「电池」、
+     * 「防晒霜」优先于「防晒」这种包含关系。
+     *
+     * 只认长度 ≥2 的中文词，避免「水」「伞」这种单字在长句里误命中（「水果」里的「水」）。
+     */
+    fun longestNoun(srcZh: String): Pair<String, String>? {
+        var bestZh: String? = null
+        var bestJa: String? = null
+        for ((zh, ja) in zh2ja) {
+            if (zh.length < 2) continue
+            if (!srcZh.contains(zh)) continue
+            if (bestZh == null || zh.length > bestZh.length) {
+                bestZh = zh
+                bestJa = ja
+            }
+        }
+        val z = bestZh ?: return null
+        val j = bestJa ?: return null
+        return z to j
+    }
+
     private fun appendNote(base: String, notes: List<String>): String {
         if (notes.isEmpty()) return base
         return base + "（" + notes.joinToString("、") + "）"

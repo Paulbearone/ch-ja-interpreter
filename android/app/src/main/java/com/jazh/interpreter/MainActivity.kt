@@ -511,13 +511,28 @@ class MainActivity : AppCompatActivity() {
         if (hit != null) {
             out = hit
             fromPhrase = true
+        } else if (srcLang == "zh") {
+            // 槽位直出（v2.3）：框架 × 术语表名词，拼出来的日文是确定性的，不经过模型。
+            // 「我想买个面膜」实测被模型译成「このおっぱい買いたい」，
+            // 这类句子语法固定、名词封闭，没必要赌模型。命中即直出。
+            val slot = SlotFill.zhToJa(text, terms)
+            if (slot != null) {
+                out = slot
+                fromPhrase = true
+            } else {
+                val engine = mtZhJa
+                val raw = engine?.translate(text) ?: return
+                unk = engine.lastUnkCount
+                var o = postProcess(srcLang, text, raw)
+                o = terms.fixZhToJa(text, o)
+                out = o
+            }
         } else {
-            val engine = if (srcLang == "zh") mtZhJa else mtJaZh
+            val engine = mtJaZh
             val raw = engine?.translate(text) ?: return
-            // 必须在 translate 之后立刻读，下一次翻译会把它覆盖掉
             unk = engine.lastUnkCount
             var o = postProcess(srcLang, text, raw)
-            o = if (srcLang == "ja") terms.fixJaToZh(text, o) else terms.fixZhToJa(text, o)
+            o = terms.fixJaToZh(text, o)
             out = o
         }
 
@@ -885,6 +900,16 @@ class MainActivity : AppCompatActivity() {
                 else BackChecker.missingKeys(crashSrc, crashBack)
                 println("[已知翻车句] $crashSrc → $crashBare / 回「$crashBack」/${(crashScore * 100).toInt()}% " +
                         "等级=${crashGrade} 关键实词缺失=${crashKeys.joinToString("/")}")
+
+                // 槽位直出演示（v2.3）：这几句是「框架 × 术语表名词」，应全部命中，
+                // 且日文必须无「おっぱい」这类模型错词
+                for (probe in listOf(
+                    "我想买个面膜", "这个防晒霜多少钱", "有充电宝吗",
+                    "洗手间在哪里", "去东京站怎么走", "可以刷卡吗", "来一杯热咖啡"
+                )) {
+                    val out = SlotFill.zhToJa(probe, terms)
+                    println("[槽位直出] $probe → ${out ?: "未命中(走模型)"}")
+                }
 
                 // 复述压缩 + 短语表演示（v2.2）：截图里这几句是错误最集中的地方，
                 // 压缩后能不能命中人工对照表，是"降错误率"最直接的证据
