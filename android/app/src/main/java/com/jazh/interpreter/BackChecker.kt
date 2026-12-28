@@ -35,16 +35,18 @@ object BackChecker {
     const val GRADE_BAD = 0
 
     /**
-     * 通过线：分数达到这个值算「回译核对通过」。
+     * 通过线。
      *
-     * 定在 0.45 而不是更严谨的 0.6：实测正确译文也常常只有 45~50%
-     * （「下个月的检测安排需要提前确认」回译成「下个月检查的确认需要提前确认」→ 46%），
-     * 因为回译模型本身会改写说法。宁可放过，也不要满屏黄字让人不再看校验结果——
-     * 真正译崩的句子分数会跌到 30% 以下，那条线才是要抓住的。
+     * v2.0 定在 0.45，实机就出事了：「我想买个面膜」译成「このおっぱい買いたい」，
+     * 回译「我想买你的乳房多少钱」明明写着，分数却是 47%，被打了绿勾。
+     * 复盘发现 0.45~0.50 正是「句子结构还对、关键词被换掉」的分区——错得最狠的句子
+     * 恰好落在这里。所以 v2.1 把线抬到 0.55：宁可多标黄，也不能给错句盖绿章。
+     * 正确译文里分数偏低的（换说法多）会落到「存疑」，这是可接受的代价——
+     * 黄字的意思是「看一眼」，不是「错了」。
      */
-    const val PASS_LINE = 0.45f
+    const val PASS_LINE = 0.55f
     /** 存疑线：低于它就标红。 */
-    const val BAD_LINE = 0.30f
+    const val BAD_LINE = 0.35f
 
     private const val TH_OK = PASS_LINE
     private const val TH_BAD = BAD_LINE
@@ -185,6 +187,118 @@ object BackChecker {
         }
         if (sb.isNotEmpty()) out.add(sb.toString())
         return out
+    }
+
+    /**
+     * 中文原文的实义段：去掉虚词字之后连续的汉字串（长度 ≥2）。
+     * 「我想买个面膜，这块多少钱」→ [面膜, 多少钱]
+     *
+     * 为什么要切段而不是只看 bigram 命中率：单字虚词一挡，「面膜」这种两字词
+     * 就变成一个孤立段；整段在回译里消失，比 bigram 掉几个点严重得多。
+     */
+    fun keySegmentsZh(text: String): List<String> {
+        val n = norm(text).replace(" ", "")
+        val out = ArrayList<String>(4)
+        val sb = StringBuilder()
+        for (c in n) {
+            val solid = isKanji(c) && ZH_STOP.indexOf(c) < 0
+            if (solid) {
+                sb.append(c)
+            } else {
+                if (sb.length >= 2) out.add(sb.toString())
+                sb.setLength(0)
+            }
+        }
+        if (sb.length >= 2) out.add(sb.toString())
+        return out.distinct()
+    }
+
+    /**
+     * 原文里整段没有回到回译中的实义段。
+     *
+     * 这是总分判据的盲区，也是 v2.0 放走面膜句的直接原因：
+     * 「面膜」被译成完全无关的词时，其余词（我想买 / 多少钱）全都对上了，
+     * 总分照样能到 47%，但整段「面膜」在回译里一个字都不剩。
+     *
+     * 长度 ≥3 的段允许拆开命中：只要过半的 2 字窗口出现在回译里就算回来了
+     * （「衣服店」→「服装店」这种半个词重合的情况不该算整段丢失）。
+     */
+    /**
+     * 同义组：回译模型常常换个说法就算「没回来」，但意思其实没丢。
+     * 实测「返品したい（退货）」被回译成「归还」，直接判成关键实词丢失，
+     * 等于拿黄字冤枉一句正确译文。这里给少数高频场景词留出同义通道，
+     * 只收「真的同义」的，绝不把「面膜」和「乳房」这类错译算进来。
+     */
+    private val SYN: List<List<String>> = listOf(
+        listOf("退货", "归还", "退回", "退换", "退款"),
+        listOf("打折", "折扣", "减价", "优惠"),
+        listOf("便宜", "廉价", "低价", "实惠"),
+        listOf("多少钱", "价格", "价位", "几个钱"),
+        listOf("便利店", "小卖部", "小商店", "超市"),
+        listOf("洗手间", "厕所", "卫生间", "盥洗室"),
+        listOf("预约", "预订", "订位"),
+        listOf("发票", "收据", "票据"),
+        listOf("试穿", "试一下", "试试"),
+        listOf("车站", "站点", "站"),
+        listOf("最宽", "最大", "最广", "最阔", "宽阔"),
+        listOf("宽度", "宽", "幅宽", "阔"),
+        listOf("河段", "部分", "地段", "区域", "一段"),
+        listOf("儿子", "孩子", "男孩"),
+        listOf("玩具枪", "玩具手枪", "枪"),
+        listOf("附近", "周边", "周围", "旁边"),
+    )
+
+    /** 段 s 算不算回到回译里：直接包含，或同义组里的其他说法出现。 */
+    private fun segBack(s: String, nb: String): Boolean {
+        if (nb.contains(s)) return true
+        for (g in SYN) {
+            if (g.any { it == s || (it.length >= 2 && s.contains(it)) }) {
+                if (g.any { it != s && it.length >= 2 && nb.contains(it) }) return true
+            }
+        }
+        return false
+    }
+
+    fun missingKeys(orig: String, back: String): List<String> {
+        val segs = keySegmentsZh(orig)
+        if (segs.isEmpty()) return emptyList()
+        val nb = norm(back).replace(" ", "")
+        val out = ArrayList<String>(2)
+        for (s in segs) {
+            if (segBack(s, nb)) continue
+            if (s.length >= 3) {
+                var hit = 0
+                var total = 0
+                for (i in 0 until s.length - 1) {
+                    total++
+                    if (nb.contains(s.substring(i, i + 2))) hit++
+                }
+                if (total > 0 && hit.toFloat() / total >= 0.5f) continue
+            }
+            out.add(s)
+        }
+        return out
+    }
+
+    /**
+     * 译文内部重复度：同一 3 字窗口重复填空的比例（0~1）。
+     *
+     * 小模型啃长句会掉进复述循环，输出「買いたい、買いたい。」这种
+     * 只有半句内容、剩下在打转的译文。这类句子和原句的内容重合度反而很高
+     * （截图里 83%），靠相似度永远抓不住，只能查译文自己有没有在打转。
+     */
+    fun repetition(s: String): Float {
+        val n = norm(s).replace(" ", "")
+        if (n.length < 6) return 0f
+        val cnt = HashMap<String, Int>(n.length)
+        var covered = 0
+        for (i in 0..n.length - 3) {
+            val g = n.substring(i, i + 3)
+            val c = (cnt[g] ?: 0) + 1
+            cnt[g] = c
+            if (c >= 2) covered++
+        }
+        return covered.toFloat() / (n.length - 2)
     }
 
     fun grade(score: Float): Int = when {

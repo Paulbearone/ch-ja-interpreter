@@ -54,6 +54,25 @@ class TermGuard private constructor(
     }
 
     /**
+     * 同 missingModifiers，但返回**中文**词名，供界面提示用。
+     *
+     * 为什么需要两个版本：括注补进译文里的是日文说法（对方看得到才有用），
+     * 但校验行的读者是中文用户——截图里「限定词未译出：フェイスマスク」
+     * 对不懂日语的人等于没说。提示要写「面膜」。
+     */
+    fun missingModifierNames(srcZh: String, ja: String): List<String> {
+        if (srcZh.isEmpty() || ja.isEmpty() || critZh2ja.isEmpty()) return emptyList()
+        val miss = ArrayList<String>(2)
+        for ((zh, jaW) in critZh2ja) {
+            if (!srcZh.contains(zh)) continue
+            if (ja.contains(jaW)) continue
+            miss.add(zh)
+            if (miss.size >= 2) break
+        }
+        return miss
+    }
+
+    /**
      * 日译中后处理：补上被模型丢掉的中文专名。
      *
      * 判定标准刻意保守——只认长度 ≥3 的日文术语，且要求译文中完全不出现该中文译名。
