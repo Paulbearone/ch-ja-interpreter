@@ -67,6 +67,16 @@ class MainActivity : AppCompatActivity() {
 
     private var subtitleCount = 0
 
+    /**
+     * 上一句上过屏的原文与时间。
+     *
+     * VAD 在句尾停顿、播报静音、扬声器回声这几种情况下，会把同一段话切出两次，
+     * 实测界面上就出现两条一模一样的「明天我开会，后天回。」，一条红、一条也红，
+     * 用户会觉得软件在重复瞎译。2.5 秒内高度相似的句子直接合并，不再翻译。
+     */
+    private var lastSrc = ""
+    private var lastSrcAt = 0L
+
     /** 已经提示过语音合成失败的语言，避免连续播报时把提示区刷成一串重复黄字。 */
     private val warnedTts = HashSet<String>(2)
 
@@ -454,7 +464,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val text = srcText?.let { squeezeCjkSpaces(it.trim()) }
+        val textRaw = srcText?.let { squeezeCjkSpaces(it.trim()) }
+        // ASR 复述压缩：「明天我会开两开两天会」这种叠字是识别断点重复造成的，
+        // 原样喂给翻译模型会直接译成「二日間、また翌日」之类的怪句（实测 13% 分）。
+        // 先把相邻重复片段折叠掉，模型看到的是干净句子。
+        val text = textRaw?.let { collapseRepeat(it) }
+        val asrFixed = textRaw != null && text != null && text != textRaw
         if (text.isNullOrEmpty()) {
             ui.post {
                 b.tvHint.text = "听到了声音，但没识别出文字：靠近一点、说慢一点，或在嘈杂环境换个位置。"
@@ -467,6 +482,19 @@ class MainActivity : AppCompatActivity() {
             ui.post { b.tvHint.text = "捕到一段杂音（「${text.take(6)}」），已忽略。" }
             return
         }
+
+        // 同一段话被 VAD 切两次：2.5 秒内与上一条高度相似就不重复上屏。
+        // 截图里「明天我开会，后天回。」连出两条、两条都标红，就是这个原因。
+        val nowMs = System.currentTimeMillis()
+        if (text.length >= 3 && lastSrc.isNotEmpty() && nowMs - lastSrcAt < 2500 &&
+            BackChecker.similarity(text, lastSrc) >= 0.9f
+        ) {
+            lastSrcAt = nowMs
+            ui.post { b.tvHint.text = "同一句重复段，已合并（不重复翻译）" }
+            return
+        }
+        lastSrc = text
+        lastSrcAt = nowMs
 
         // 安全网：模型判成中文，但识别文本里假名占比很高 —— 几乎肯定是日语。
         // LID 实测 30/30 就对，所以这个分支正常情况下不会触发；
@@ -611,6 +639,47 @@ class MainActivity : AppCompatActivity() {
                 v?.reset()
             }
         }
+    }
+
+    /**
+     * 折叠识别结果里的相邻重复片段（复述压缩）。
+     *
+     * 只折叠长度 ≥2 的片段：「开两开两天会」→「开两天会」、「明天明天我会去」→「明天我会去」。
+     * 单字重复（看看、说说、慢慢、常常）在中文里本来就是正常说法，一概不动。
+     * 反复扫描到稳定为止，处理「开两开两开两天」这种连叠。
+     */
+    private fun collapseRepeat(s: String): String {
+        if (s.length < 4) return s
+        var t = s
+        var pass = 0
+        while (pass++ < 6) {
+            var changed = false
+            val sb = StringBuilder(t.length)
+            var i = 0
+            while (i < t.length) {
+                var folded = false
+                var len = minOf(6, (t.length - i) / 2)
+                while (len >= 2) {
+                    val a = t.substring(i, i + len)
+                    val b = t.substring(i + len, minOf(t.length, i + 2 * len))
+                    if (b.length == len && b == a) {
+                        sb.append(a)
+                        i += 2 * len
+                        folded = true
+                        changed = true
+                        break
+                    }
+                    len--
+                }
+                if (!folded) {
+                    sb.append(t[i])
+                    i++
+                }
+            }
+            t = sb.toString()
+            if (!changed) break
+        }
+        return t
     }
 
     /**
@@ -816,6 +885,18 @@ class MainActivity : AppCompatActivity() {
                 else BackChecker.missingKeys(crashSrc, crashBack)
                 println("[已知翻车句] $crashSrc → $crashBare / 回「$crashBack」/${(crashScore * 100).toInt()}% " +
                         "等级=${crashGrade} 关键实词缺失=${crashKeys.joinToString("/")}")
+
+                // 复述压缩 + 短语表演示（v2.2）：截图里这几句是错误最集中的地方，
+                // 压缩后能不能命中人工对照表，是"降错误率"最直接的证据
+                for (probe in listOf(
+                    "明天我会开两开两天会，后天回。",
+                    "明天明天我会去开个会，晚两天回。",
+                    "明天我开会，后天回。"
+                )) {
+                    val fixed = collapseRepeat(probe)
+                    val ph = phrases?.lookup("zh", fixed)
+                    println("[复述压缩] $probe → $fixed / 短语表=${ph ?: "未命中(走模型)"}")
+                }
 
                 ui.post {
                     val vZh = addSubtitle("zh", zhText ?: "(中文识别失败)", zhToJa ?: "(翻译失败)", 0)
