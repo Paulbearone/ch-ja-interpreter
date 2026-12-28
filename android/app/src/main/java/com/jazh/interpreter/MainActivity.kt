@@ -66,9 +66,21 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var lockUntil = 0L
 
     private var subtitleCount = 0
+
+    /** 已经提示过语音合成失败的语言，避免连续播报时把提示区刷成一串重复黄字。 */
+    private val warnedTts = HashSet<String>(2)
+
     /** 播报开关。worker 线程要读，所以缓存成字段，别直接碰 View。 */
     @Volatile
     private var ttsOn = true
+
+    /**
+     * 回译校验开关（默认开）。
+     * 关掉能省掉一次反向推理（约 250~450ms/句），但也就失去了"这句是不是译错了"的唯一信号。
+     * v2.0 新增：每句译文都会用反向模型译回源语言，与原句比对打分。
+     */
+    @Volatile
+    private var checkOn = true
 
     private val mtFiles = listOf(
         "encoder_model.onnx", "decoder_model.onnx", "sp_vocab.json", "vocab.json", "config.json"
@@ -88,13 +100,17 @@ class MainActivity : AppCompatActivity() {
         tts = TtsPlayer(this)
         // 引擎声称支持某语言，不代表语音包真的装了。等它合成失败再纠正并提示。
         tts.onTtsError = { lang, code ->
-            val which = if (lang == "ja") "日语" else "中文"
+            val key = lang ?: "?"
+            val which = if (key == "ja") "日语" else "中文"
             ui.post {
-                val msg = "系统${which}语音合成失败（错误码 $code）：手机缺语音数据，" +
-                        "请到「设置 → 文字转语音」里下载；字幕不受影响。"
-                // 自测信息在 tvHint 上，不能被这条提示顶掉，只能追加
-                val cur = b.tvHint.text?.toString().orEmpty()
-                b.tvHint.text = if (cur.startsWith("中识别")) "$cur\n$msg" else msg
+                // 同一种语言的失败只提示一次：连续播报时会把 tvHint 刷满同样的黄字
+                if (warnedTts.add(key)) {
+                    val msg = "系统${which}语音合成失败（错误码 $code）：手机缺语音数据，" +
+                            "请到「设置 → 文字转语音」里下载；字幕不受影响。"
+                    // 自测信息在 tvHint 上，不能被这条提示顶掉，只能追加
+                    val cur = b.tvHint.text?.toString().orEmpty()
+                    b.tvHint.text = if (cur.startsWith("中识别")) "$cur\n$msg" else msg
+                }
             }
         }
         bindUi()
@@ -121,6 +137,9 @@ class MainActivity : AppCompatActivity() {
         b.swTts.setOnCheckedChangeListener { _, checked ->
             ttsOn = checked
             if (!checked) tts.stop()
+        }
+        b.swBack.setOnCheckedChangeListener { _, checked ->
+            checkOn = checked
         }
         paintModeButtons()
     }
@@ -442,6 +461,12 @@ class MainActivity : AppCompatActivity() {
             }
             return
         }
+        // 空段或一声咳嗽常被解码成「.」「D。」「」」这种碎片，上去就是一条废字幕，
+        // 用户还会以为软件在乱翻译。有效字符不足两个的直接丢掉。
+        if (!BackChecker.isMeaningful(text)) {
+            ui.post { b.tvHint.text = "捕到一段杂音（「${text.take(6)}」），已忽略。" }
+            return
+        }
 
         // 安全网：模型判成中文，但识别文本里假名占比很高 —— 几乎肯定是日语。
         // LID 实测 30/30 就对，所以这个分支正常情况下不会触发；
@@ -453,9 +478,11 @@ class MainActivity : AppCompatActivity() {
         // （ありがとう→苍苍苍、お会計お願いします→请给我账户、可以刷卡吗→カードを塗れますか）
         val hit = phrases?.lookup(srcLang, text)
         var unk = 0
-        val out: String
+        var out = ""
+        var fromPhrase = false
         if (hit != null) {
             out = hit
+            fromPhrase = true
         } else {
             val engine = if (srcLang == "zh") mtZhJa else mtJaZh
             val raw = engine?.translate(text) ?: return
@@ -465,6 +492,50 @@ class MainActivity : AppCompatActivity() {
             o = if (srcLang == "ja") terms.fixJaToZh(text, o) else terms.fixZhToJa(text, o)
             out = o
         }
+
+        // ---- 回译校验（v2.0）----
+        // 译完立刻把译文用反向模型译回源语言，和原句比对打分：
+        // 「我想买个面膜」译成「このおっぱい買いたい」时，回译会变成「想买这个胸部」，
+        // 一行对不上就暴露了。这是不需要联网、不需要第二个大模型就能做的自检。
+        var back: String? = null
+        var score = -1f
+        var missingMod = emptyList<String>()
+        if (checkOn && !fromPhrase) {
+            val rev = revTranslate(srcLang, out)
+            if (!rev.isNullOrBlank()) {
+                back = rev
+                score = BackChecker.similarity(text, rev)
+                // 整句译崩（典型：长句 + 生词）时，拆成子句逐句重译再比一次，
+                // 小模型在短句上的准确率明显更高，能救回相当一部分句子。
+                if (BackChecker.grade(score) == BackChecker.GRADE_BAD) {
+                    val rebuilt = retranslateByClause(srcLang, text)
+                    if (rebuilt != null) {
+                        val rev2 = revTranslate(srcLang, rebuilt)
+                        if (!rev2.isNullOrBlank()) {
+                            val s2 = BackChecker.similarity(text, rev2)
+                            if (s2 > score + 0.06f) {
+                                out = rebuilt
+                                back = rev2
+                                score = s2
+                            }
+                        }
+                    }
+                }
+            }
+            // 必现限定词：二手、新的、免费……这类词漏掉会直接改变意思，
+            // 模型又最爱吞定语，所以单独查一遍，漏了就括注补上。
+            // 术语命中必须在「补括注之前」判断：括注是我们自己写进去的，
+            // 拿它去证明「模型译对了」就会把面膜→おっぱい 这种错句硬抬成通过
+            val termOk = terms.coveredCount(text, out)
+            missingMod = terms.missingModifiers(text, out)
+            if (missingMod.isNotEmpty()) out = out + "（" + missingMod.joinToString("、") + "）"
+            // 原文术语在译文里对上了，说明这个译法术语表认可：
+            // 回译偶尔会把「電気屋」译成「电工」造成假红，这种情况下抬到存疑即可
+            if (srcLang == "zh" && score >= 0f && score < BackChecker.PASS_LINE && termOk > 0) {
+                score = 0.48f
+            }
+        }
+
         val tgtLang = if (srcLang == "zh") "ja" else "zh"
         val cost = System.currentTimeMillis() - t0
 
@@ -495,8 +566,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // 限定词已经被括注补回来了，信息没丢，就不该再标红
+        var grade = if (fromPhrase) BackChecker.GRADE_OK + 1
+        else if (score < 0f) -1 else BackChecker.grade(score)
+        if (grade == BackChecker.GRADE_BAD && missingMod.isNotEmpty()) grade = BackChecker.GRADE_WARN
+        val backShow = back
+        val modsShow = missingMod
+
         ui.post {
             val views = addSubtitle(srcLang, text, shown, cost)
+            markCheck(views, grade, score, backShow, fromPhrase, modsShow)
             if (altLang != null && altSrc != null && altDst != null) {
                 offerAlt(views, altLang, altSrc, altDst)
             }
@@ -533,6 +612,102 @@ class MainActivity : AppCompatActivity() {
             s = s.replace("考试", "试验")
         }
         return s
+    }
+
+    /** 反向翻译：中文句用日→中模型，日语句用中→日模型。用于回译校验。 */
+    private fun revTranslate(srcLang: String, text: String): String? {
+        val e = if (srcLang == "zh") mtJaZh else mtZhJa
+        val r = e?.translate(text)
+        return if (r.isNullOrBlank()) null else squeezeCjkSpaces(r.trim())
+    }
+
+    /**
+     * 按标点拆句重译。只在回译分数极低（整句译崩）时调用。
+     * 短句是小模型的主场：实测短句 CER 个位数，长句会掉到 20% 以上，
+     * 所以「拆开 + 逐句译 + 拼回去」经常比一次译整句准。
+     */
+    private fun retranslateByClause(srcLang: String, text: String): String? {
+        val parts = BackChecker.splitClauses(text)
+        if (parts.size < 2) return null
+        val sb = StringBuilder()
+        for (p in parts) {
+            val ph = phrases?.lookup(srcLang, p)
+            val one = ph ?: run {
+                val e = if (srcLang == "zh") mtZhJa else mtJaZh
+                e?.translate(p)
+            }
+            if (one.isNullOrBlank()) continue
+            val x = if (ph != null) {
+                one
+            } else {
+                var y = postProcess(srcLang, p, one)
+                y = if (srcLang == "ja") terms.fixJaToZh(p, y) else terms.fixZhToJa(p, y)
+                y
+            }
+            sb.append(x)
+        }
+        val r = sb.toString().trim()
+        return if (r.isEmpty()) null else r
+    }
+
+    /**
+     * 字幕底部的校验行。三档：
+     *   ✓ 回译核对通过 —— 反向译回来和原句高度一致，基本可以照着说
+     *   ⚠ 存疑       —— 有实词没回来，可能漏译或换了说法，听的时候留个心
+     *   ✗ 疑似错译   —— 回译和原句基本不是一回事，译文会同时变红
+     * 分数和回译原文都写出来，让人自己判断，而不是替用户决定「这句不许看」。
+     */
+    private fun markCheck(
+        views: Array<View>,
+        grade: Int,
+        score: Float,
+        back: String?,
+        fromPhrase: Boolean,
+        mods: List<String>,
+    ) {
+        val card = views[0] as LinearLayout
+        val trans = views[2] as TextView
+        val dp = resources.displayMetrics.density
+        val tv = TextView(this).apply {
+            textSize = 11.5f
+            setPadding(0, (5 * dp).toInt(), 0, 0)
+            setLineSpacing((2 * dp), 1f)
+        }
+        val pct = if (score < 0f) 0 else (score * 100).toInt()
+        when {
+            fromPhrase -> {
+                tv.text = "✓ 常用语直出（人工对照，未经模型）"
+                tv.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ok))
+            }
+            grade < 0 -> {
+                tv.text = "· 未校验（校验开关关闭，或回译失败）"
+                tv.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_dim))
+            }
+            grade == BackChecker.GRADE_OK -> {
+                // 通过的句子也把回译摆出来：不做二次改写的模型，唯一可靠的核对方式
+                // 就是让人自己扫一眼回译，绿字只是"没发现明显问题"，不是"绝对正确"
+                tv.text = if (back.isNullOrEmpty()) {
+                    "✓ 回译核对通过 $pct%"
+                } else {
+                    "✓ 回译核对通过 $pct% · 回「$back」"
+                }
+                tv.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ok))
+            }
+            grade == BackChecker.GRADE_WARN -> {
+                tv.text = "⚠ 存疑 $pct% · 回译「${back ?: ""}」"
+                tv.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.warn))
+                trans.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.warn))
+            }
+            else -> {
+                tv.text = "✗ 疑似错译 $pct% · 回译「${back ?: ""}」"
+                tv.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.bad))
+                trans.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.bad))
+            }
+        }
+        if (mods.isNotEmpty()) {
+            tv.append(" · 限定词未译出：" + mods.joinToString("、"))
+        }
+        card.addView(tv)
     }
 
     // ---------------- 内置自测 ----------------
@@ -588,17 +763,37 @@ class MainActivity : AppCompatActivity() {
                 }
                 val t4 = System.currentTimeMillis()
 
+                // 自测里也把回译校验跑一遍：界面上这两条字幕要能看到校验结论，
+                // 否则用户自测完全看不出"校验到底有没有在工作"
+                val backZhJa = zhToJa?.let { mtJaZh?.translate(it) }
+                val backJaZh = jaToZh?.let { mtZhJa?.translate(it) }
+                val scoreZhJa =
+                    if (zhText != null && backZhJa != null) BackChecker.similarity(zhText, backZhJa) else -1f
+                val scoreJaZh =
+                    if (jaText != null && backJaZh != null) BackChecker.similarity(jaText, backJaZh) else -1f
+                val t5 = System.currentTimeMillis()
+
                 // 术语表自检：先看加载了多少条，再用两句构造样例验证「漏译才补注」的判定
                 println("TermGuard 术语表 ${terms.size} 条")
                 println("TermGuard A: " + terms.fixJaToZh("トヨタ自動車の治験を開始します", "开始临床试验"))
                 println("TermGuard B: " + terms.fixJaToZh("厚生労働省の承認申請", "提交申请"))
 
                 ui.post {
-                    addSubtitle("zh", zhText ?: "(中文识别失败)", zhToJa ?: "(翻译失败)", 0)
-                    addSubtitle("ja", jaText ?: "(日语识别失败)", jaToZh ?: "(翻译失败)", 0)
+                    val vZh = addSubtitle("zh", zhText ?: "(中文识别失败)", zhToJa ?: "(翻译失败)", 0)
+                    markCheck(
+                        vZh,
+                        if (scoreZhJa < 0f) -1 else BackChecker.grade(scoreZhJa),
+                        scoreZhJa, backZhJa, false, emptyList()
+                    )
+                    val vJa = addSubtitle("ja", jaText ?: "(日语识别失败)", jaToZh ?: "(翻译失败)", 0)
+                    markCheck(
+                        vJa,
+                        if (scoreJaZh < 0f) -1 else BackChecker.grade(scoreJaZh),
+                        scoreJaZh, backJaZh, false, emptyList()
+                    )
                     val msg = "中识别 ${t1 - t0}ms · 中译日 ${t2 - t1}ms | 日识别 ${t3 - t2}ms · 日译中 ${t4 - t3}ms" +
-                            "\nunk：中译日 $unkZh ／ 日译中 $unkJa · 术语表 ${terms.size} 条 · 常用语 ${phrases?.size ?: 0} 条" +
-                            "\nLID：中文语音判 $zhLang ／ 日文语音判 $jaLang"
+                            "\n回译校验 ${t5 - t4}ms · 术语表 ${terms.size} 条 · 常用语 ${phrases?.size ?: 0} 条" +
+                            "\nunk：中译日 $unkZh ／ 日译中 $unkJa · LID：中文语音判 $zhLang ／ 日文语音判 $jaLang"
                     b.tvHint.text = msg + "\nTTS：中文" +
                             (if (tts.zhOk) "可用" else "缺失") + "／日语" +
                             (if (tts.jaOk) "可用" else "缺失")
@@ -610,10 +805,18 @@ class MainActivity : AppCompatActivity() {
                 // 真人录音回归：合成音通过不代表真实说话准，必须单独量一遍
                 realRegression()
                 shortLidTest()
+                textRegression()
                 // 用一条短日文真实走一遍 handleSegment，确认「这句其实是日语」按钮
                 // 真的能出现在界面上（不是只在日志里判定对了）
                 val demo = readWavAsset("short/ja_02.wav")
                 if (demo.isNotEmpty()) handleSegment(demo)
+                // 再走一条真人中文录音：不进短语表，走「识别→模型翻译→回译校验」完整链路，
+                // 这样自测截图里就能看到校验行在真实路径上是什么样
+                val demoZh = readWavAsset("real/zh_00.wav")
+                if (demoZh.isNotEmpty()) {
+                    val cut = if (demoZh.size > 96000) demoZh.copyOfRange(0, 96000) else demoZh
+                    handleSegment(cut)
+                }
             } catch (e: Exception) {
                 ui.post {
                     b.tvHint.text = "自测异常：" + (e.message ?: e.javaClass.simpleName)
@@ -621,6 +824,109 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * 文本级回归：不经语音，直接把句子喂给翻译+回译校验，量三件事——
+     * 译文对不对、回译分是多少、低分时有没有被分句重译救回来。
+     *
+     * 用真实场景句（购物 / 交通 / 日常），因为这些正是小模型最容易翻车的地方：
+     * 「我想买个面膜」→「このおっぱい買いたい」、「最近的二手电器店」→ 丢掉「二手」。
+     * 结果打到 logcat（tag: System.out），配合 adb logcat 看。
+     */
+    private fun textRegression() {
+        val zhCases = listOf(
+            "最近的二手电器店在哪里?",
+            "我有一个10岁的儿子，他很喜欢玩玩具枪。",
+            "我想买个面膜，这块多少钱?",
+            "这个可以打折吗?",
+            "去新宿站怎么走?",
+            "这附近有便利店吗?",
+            "这个可以免税吗?",
+            "我想退货，可以吗?",
+            "太贵了，能便宜一点吗?",
+            "我要买两瓶水。",
+        )
+        val jaCases = listOf(
+            "すみません、トイレはどこですか。",
+            "これはいくらですか。",
+            "カードで払えますか。",
+            "新宿駅までどう行けばいいですか。",
+            "おすすめは何ですか。",
+            "これをください。",
+            "試着してもいいですか。",
+            "現金しか使えませんか。",
+        )
+        println("[回译回归] 术语表 ${terms.size} 条 / 必现限定词 ${terms.critSize} 条 / 常用语 ${phrases?.size ?: 0} 条")
+
+        fun translateOnce(srcLang: String, s: String): Triple<String, String, Float> {
+            val ph = phrases?.lookup(srcLang, s)
+            if (ph != null) return Triple(ph, "（常用语，未校验）", 1f)
+            val e = if (srcLang == "zh") mtZhJa else mtJaZh
+            val raw = e?.translate(s) ?: return Triple("(翻译失败)", "", -1f)
+            var out = postProcess(srcLang, s, raw)
+            out = if (srcLang == "ja") terms.fixJaToZh(s, out) else terms.fixZhToJa(s, out)
+
+            // 限定词补注抽成局部函数：分句重译后也要重新补一遍，
+            // 否则「面膜」这种词在重译结果里同样会消失
+            fun addMods(text: String): String {
+                if (srcLang != "zh") return text
+                val miss = terms.missingModifiers(s, text)
+                return if (miss.isEmpty()) text else text + "（" + miss.joinToString("、") + "）"
+            }
+            // 同样：术语命中要拿模型自己的译文判断，不能算上我们补的括注
+            val termOk = terms.coveredCount(s, out)
+            out = addMods(out)
+
+            val back = revTranslate(srcLang, out) ?: ""
+            var score = if (back.isEmpty()) -1f else BackChecker.similarity(s, back)
+            if (srcLang == "zh" && score >= 0f && score < BackChecker.PASS_LINE && termOk > 0) {
+                score = 0.48f
+            }
+            // 分句重译尝试（仅中译日侧容易整句崩，日译中侧短句本来就稳）
+            if (score >= 0f && BackChecker.grade(score) == BackChecker.GRADE_BAD) {
+                val rebuilt = retranslateByClause(srcLang, s)
+                if (rebuilt != null) {
+                    val rebuilt2 = addMods(rebuilt)
+                    val b2 = revTranslate(srcLang, rebuilt2)
+                    if (!b2.isNullOrBlank()) {
+                        val s2 = BackChecker.similarity(s, b2)
+                        if (s2 > score + 0.06f) {
+                            println("    ↳ 分句重译生效：$rebuilt2  (${(s2 * 100).toInt()}%)")
+                            return Triple(rebuilt2, b2, s2)
+                        }
+                    }
+                }
+            }
+            return Triple(out, back, score)
+        }
+
+        var ok = 0
+        var warn = 0
+        var badCount = 0
+        for ((dir, cases) in listOf("zh" to zhCases, "ja" to jaCases)) {
+            println("[回译回归] ===== " + (if (dir == "zh") "中译日" else "日译中") + " =====")
+            for (s in cases) {
+                val (out, back, score) = translateOnce(dir, s)
+                val g = if (score < 0f) -1 else BackChecker.grade(score)
+                when (g) {
+                    BackChecker.GRADE_OK -> ok++
+                    BackChecker.GRADE_WARN -> warn++
+                    BackChecker.GRADE_BAD -> badCount++
+                }
+                println("[回译回归] 原: $s")
+                println("    译: $out")
+                println("    回: $back")
+                println("    分: ${if (score < 0f) "n/a" else (score * 100).toInt().toString() + "%"}  等级: " +
+                        when (g) {
+                            BackChecker.GRADE_OK -> "通过"
+                            BackChecker.GRADE_WARN -> "存疑"
+                            BackChecker.GRADE_BAD -> "疑似错译"
+                            else -> "未校验"
+                        })
+            }
+        }
+        println("[回译回归] 汇总：通过 $ok / 存疑 $warn / 疑似错译 $badCount")
     }
 
     /**

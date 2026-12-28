@@ -8,5 +8,6 @@
     <color name="accent_dim">#FF1D3B66</color>
     <color name="ok">#FF34D399</color>
     <color name="warn">#FFFBBF24</color>
+    <color name="bad">#FFF87171</color>
     <color name="ic_launcher_background">#FF0E1116</color>
 </resources>

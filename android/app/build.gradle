@@ -12,8 +12,8 @@ android {
         // 降到 24（Android 7.0），覆盖第三方模拟器和较老的手机
         minSdk 24
         targetSdk 35
-        versionCode 10
-        versionName "1.9"
+        versionCode 11
+        versionName "2.0"
         ndk {
             // 只保留两种：arm64-v8a 覆盖所有现代真机，x86_64 覆盖模拟器。
             // 识别引擎换了 sherpa-onnx，每个 ABI 要多带 25~28MB 原生库，

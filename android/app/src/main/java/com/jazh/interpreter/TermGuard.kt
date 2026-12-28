@@ -15,7 +15,11 @@ import android.content.res.AssetManager
  *
  * 术语表放在 assets/glossary.tsv，一行一条「日文<TAB>中文」，用户可自行增删。
  */
-class TermGuard private constructor(private val ja2zh: Map<String, String>) {
+class TermGuard private constructor(
+    private val ja2zh: Map<String, String>,
+    /** 必现限定词（中文 → 日文）。原文含中文词时，译文里必须出现对应日文词。 */
+    private val critZh2ja: Map<String, String> = emptyMap(),
+) {
 
     private val zh2ja: Map<String, String>
 
@@ -26,6 +30,27 @@ class TermGuard private constructor(private val ja2zh: Map<String, String>) {
             if (!rev.containsKey(zh)) rev[zh] = ja
         }
         zh2ja = rev
+    }
+
+    /**
+     * 必现限定词漏译检查（中译日）。
+     *
+     * 「最近的二手电器店在哪里」→「一番近い電気屋はどこですか」，「二手」整词消失，
+     * 意思完全变了（二手店≠电器店）。这类定语是小模型最爱吞的东西，
+     * 而且只在 2~3 个字，回译打分的损失太小、抓不住，所以单独查。
+     *
+     * 返回漏掉的日文词（调用方括注到译文末尾），查不到返回空表。
+     */
+    fun missingModifiers(srcZh: String, ja: String): List<String> {
+        if (srcZh.isEmpty() || ja.isEmpty() || critZh2ja.isEmpty()) return emptyList()
+        val miss = ArrayList<String>(2)
+        for ((zh, jaW) in critZh2ja) {
+            if (!srcZh.contains(zh)) continue
+            if (ja.contains(jaW)) continue
+            miss.add(jaW)
+            if (miss.size >= 2) break
+        }
+        return miss
     }
 
     /**
@@ -45,6 +70,26 @@ class TermGuard private constructor(private val ja2zh: Map<String, String>) {
             if (missing.size >= 3) break
         }
         return appendNote(zh, missing)
+    }
+
+    /**
+     * 有多少个原文术语在译文里「对上了」。
+     *
+     * 用途：回译校验（BackChecker）偶尔会误判——比如「電気屋」被反向模型译成
+     * 「电工」，整句分数掉到个位数，可译文其实是标准说法。这时如果原文的领域词
+     * 在译文里能找到对应译名（说明术语表认可这句的译法），就不该标红。
+     */
+    fun coveredCount(srcZh: String, ja: String): Int {
+        if (srcZh.isEmpty() || ja.isEmpty()) return 0
+        var n = 0
+        for ((zh, jaW) in zh2ja) {
+            if (zh.length < 2) continue
+            if (srcZh.contains(zh) && ja.contains(jaW)) {
+                n++
+                if (n >= 2) return n
+            }
+        }
+        return n
     }
 
     /** 中译日后处理：补上被模型丢掉的日文专名。 */
@@ -68,12 +113,25 @@ class TermGuard private constructor(private val ja2zh: Map<String, String>) {
 
     companion object {
         private const val ASSET = "glossary.tsv"
+        private const val CRITICAL = "critical.tsv"
 
         /** 从 assets 读取术语表。文件缺失或格式坏掉都不抛异常，退化成空表。 */
         fun load(assets: AssetManager): TermGuard {
+            val map = readTsv(assets, ASSET)
+
+            // 必现限定词表（同样格式：日文<TAB>中文），反建成 中文 → 日文
+            val crit = LinkedHashMap<String, String>(32)
+            for ((ja, zh) in readTsv(assets, CRITICAL)) {
+                if (zh.isEmpty() || crit.containsKey(zh)) continue
+                crit[zh] = ja
+            }
+            return TermGuard(map, crit)
+        }
+
+        private fun readTsv(assets: AssetManager, name: String): LinkedHashMap<String, String> {
             val map = LinkedHashMap<String, String>(256)
             try {
-                assets.open(ASSET).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                assets.open(name).bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (line in lines) {
                         val s = line.trim()
                         if (s.isEmpty() || s.startsWith("#")) continue
@@ -86,13 +144,14 @@ class TermGuard private constructor(private val ja2zh: Map<String, String>) {
                     }
                 }
             } catch (_: Exception) {
-                // 术语表是增强项，读不到不影响主流程
+                // 词表是增强项，读不到不影响主流程
             }
-            return TermGuard(map)
+            return map
         }
 
         fun empty(): TermGuard = TermGuard(emptyMap())
     }
 
     val size: Int get() = ja2zh.size
+    val critSize: Int get() = critZh2ja.size
 }
